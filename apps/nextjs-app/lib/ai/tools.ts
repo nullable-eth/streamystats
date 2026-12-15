@@ -39,6 +39,7 @@ import {
   getMatchedItems,
   searchTranscripts,
 } from "@/lib/db/transcript-search";
+import { getUnwatchedTitles } from "@/lib/db/unwatched-titles";
 import {
   getUserStatsSummaryForServer,
   getUsers,
@@ -427,7 +428,8 @@ export function createChatTools(
     }),
 
     searchItems: tool({
-      description: "Search for movies and series by name or genre",
+      description:
+        "Search for movies and series by name. It matches names only: to list titles the user has or hasn't watched use getUnwatchedTitles or the history tools, never single letters.",
       inputSchema: z.object({
         query: z.string().describe("Search query for item name"),
         type: z
@@ -435,7 +437,11 @@ export function createChatTools(
           .optional()
           .default("all")
           .describe("Filter by type"),
-        limit: z.number().optional().default(20).describe("Number of results"),
+        limit: z
+          .number()
+          .optional()
+          .default(20)
+          .describe("Number of results (at most 50)"),
       }),
       execute: async ({
         query,
@@ -461,7 +467,7 @@ export function createChatTools(
           .from(items)
           .where(and(...conditions))
           .orderBy(desc(items.communityRating))
-          .limit(limit);
+          .limit(Math.min(Math.max(limit, 1), 50));
 
         return {
           items: results.map((item) => formatItem(item)),
@@ -644,6 +650,51 @@ export function createChatTools(
       },
     }),
 
+    getUnwatchedTitles: tool({
+      description:
+        "List movies or series in the library the user has never started (no play of the movie, or of any episode of the series), best rated first. Series carry status 'Ended' (no more seasons coming) or 'Continuing'. Use it for questions like 'what haven't I watched' or 'a finished show I haven't seen', then check only the few candidates you need (e.g. getPlotSynopsis for how a series ends).",
+      inputSchema: z.object({
+        type: z.enum(["Movie", "Series"]).describe("Movies or series"),
+        status: z
+          .enum(["Ended", "Continuing"])
+          .optional()
+          .describe("Series only: 'Ended' for shows that are over"),
+        genre: z.string().optional().describe("Only this genre, e.g. Drama"),
+        limit: z
+          .number()
+          .optional()
+          .default(50)
+          .describe("Number of results (at most 100)"),
+      }),
+      execute: async ({
+        type,
+        status,
+        genre,
+        limit,
+      }: {
+        type: "Movie" | "Series";
+        status?: "Ended" | "Continuing";
+        genre?: string;
+        limit: number;
+      }) => {
+        const titles = await getUnwatchedTitles({
+          serverId,
+          userId,
+          type,
+          status: type === "Series" ? status : undefined,
+          genre,
+          limit: Math.min(Math.max(limit, 1), 100),
+        });
+        return {
+          items: titles,
+          message:
+            titles.length > 0
+              ? `Found ${titles.length} ${type === "Series" ? "series" : "movies"} the user has never started, best rated first.`
+              : `The user has started every ${type === "Series" ? "series" : "movie"} that matches.`,
+        };
+      },
+    }),
+
     getHistoryByFilters: tool({
       description:
         "Get playback history with filters for user, item type, and time interval. Use this to see what specific items were watched during a time period. Can be combined with getUserWatchStatistics to get detailed viewing information.",
@@ -672,7 +723,7 @@ export function createChatTools(
           .optional()
           .default(50)
           .describe(
-            "Maximum number of history items to return. Defaults to 50.",
+            "Maximum number of history items to return. Defaults to 50, at most 100.",
           ),
       }),
       execute: async ({
@@ -689,7 +740,7 @@ export function createChatTools(
           itemType: itemType || "all",
           startDate,
           endDate,
-          limit: limit || 50,
+          limit: Math.min(Math.max(limit || 50, 1), 100),
         });
 
         return {
