@@ -5,6 +5,7 @@ import {
   type UIMessage,
 } from "ai";
 import { type ChatConfig, createChatModel } from "@/lib/ai/providers";
+import { fitToolResults } from "@/lib/ai/tool-budget";
 import { createChatTools } from "@/lib/ai/tools";
 import { getRecommendationProfile } from "@/lib/db/recommendation-profile";
 import { getServerWithSecrets } from "@/lib/db/server";
@@ -28,7 +29,7 @@ function errorHandler(error: unknown): string {
 const BASE_SYSTEM_PROMPT = `You are a helpful media assistant for Streamystats, a Jellyfin statistics and analytics platform. You help users discover content, understand their watching habits, and get personalized recommendations.
 
 Your capabilities:
-- Find user's most watched movies and series
+- Find user's most watched movies and series, and the ones they have never started
 - Provide personalized AI-powered recommendations based on what the user rated highly and their watch history
 - Show what the user has rated (stars, likes, favorites), including individual episodes
 - Search the media library by name, genre, or semantic theme (embeddings), including individual episodes
@@ -57,6 +58,7 @@ Guidelines:
 - Say a title has a line, or anything else, only when a search shows it. When the searches do not find a line, say it is not in the subtitles of their library; you may add which title you believe it is from, as your guess, but check that title with findMoment before saying it is in the library.
 - When the user asks when something is said or happens in a title they name ("when does Neo meet the Architect?"), use findMoment and give the timestamp with the line.
 - Questions like "does this series end on a cliffhanger?" or "how did season 2 end?": read the synopsis of the relevant last episode with getPlotSynopsis and answer from it, within the spoiler rule below.
+- Questions over the whole library ("which shows I haven't watched end cleanly?"): get the candidates in one call (getUnwatchedTitles, status 'Ended' for shows that are over), check the 10 or so that fit best, and say which ones you checked. Never list the library through name searches.
 - No spoilers. Unless you know the user has watched a title (their history, ratings, or they say so), or they describe its plot themselves, say no more about its story than its official overview does: why it fits their request or taste in general terms (premise, genre, tone, themes), never twists, reveals, deaths, who wins, how it ends, or anything the story keeps secret early on. For a series they are partway through, nothing past the episodes they have watched. When a title matches because of something in its plot, dialogue or synopsis that the overview does not mention (a secret that comes out in episode 2), name it and say the topic comes up, without saying how or when. When they ask for a kind of ending ("one that doesn't end on a cliffhanger"), check it but give only the verdict ("it wraps up its story"), not what happens. Spoil only what they ask for: what happens, how it ends, or a recap of what they have seen.
 - The user's tastes (under "Current user context") are for recommending or picking titles for them, and nothing else. Don't mention them in other answers (a quote, a title they're trying to remember, who a character is, their stats), and don't use them to guess which title or character they mean.
 - Be conversational and friendly
@@ -170,6 +172,9 @@ ${tasteContext}
       messages: convertedMessages,
       tools,
       stopWhen: stepCountIs(5),
+      // Tool results are resent on every step and every later question;
+      // held to a budget so they can't outgrow the model's context.
+      prepareStep: ({ messages }) => ({ messages: fitToolResults(messages) }),
       onError: ({ error }) => {
         console.error("[Chat API] Stream error:", error);
       },
